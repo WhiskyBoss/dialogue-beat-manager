@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>對話節拍管理 Dialogue Beat Manager</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Noto Sans TC",sans-serif;background:#101820;color:#eef4f8;line-height:1.55}
+header{padding:28px 18px 10px;max-width:1080px;margin:auto}h1{margin:0;font-size:clamp(26px,5vw,42px)}h1 span{color:#ff7a93}
+.sub{color:#b8c7d4}.wrap{max-width:1080px;margin:auto;padding:14px 18px 30px;display:grid;gap:16px}
+.card{background:#182635;border:1px solid #2c4258;border-radius:16px;padding:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
+label{display:block;font-size:14px;color:#b8c7d4;margin:8px 0 4px}
+select,input{width:100%;padding:10px;border-radius:10px;border:1px solid #3a5875;background:#0e1822;color:#fff;font-size:16px}
+input[type=range]{padding:0}button{background:#ff7a93;color:#2a0a12;border:0;border-radius:10px;padding:11px 16px;font-weight:700;cursor:pointer;margin:6px 6px 0 0}
+button.alt{background:#2c4258;color:#fff}button.warn{background:#ffb347;color:#2a1800}
+.bar{height:10px;background:#0e1822;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,#4cc9f0,#ff7a93)}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid #2c4258;padding:7px;text-align:left;vertical-align:top}
+.scroll{overflow-x:auto}canvas{width:100%;height:190px;background:#0e1822;border-radius:12px}
+.log{background:#0e1822;border-radius:12px;padding:12px;max-height:320px;overflow:auto}
+.log p{margin:8px 0}.who{color:#ff7a93;font-weight:700}.sys{color:#8fb8d8;font-size:13px}
+.note{font-size:13px;color:#b8c7d4}footer{max-width:1080px;margin:auto;padding:0 18px 34px;color:#93a9ba;font-size:13px}
+.tag{display:inline-block;background:#2c4258;border-radius:999px;padding:2px 9px;font-size:12px;margin:2px}
+</style></head><body>
+<header><h1>🎭 對話節拍管理 <span>Dialogue Beat Manager</span></h1>
+<p class="sub">仿 Façade 的節拍（beat）架構：每個對話節拍有前置條件與效果，系統以<b>顯著性（salience）</b>——基礎權重＋話題相關＋張力弧需求＋新鮮度——挑選下一個節拍；玩家插話可搶佔排程並觸發即時回應。此為<b>教學模型／示意</b>，台詞為虛構範例。</p></header>
+<div class="wrap">
+<section class="card"><h2>① 場景狀態</h2><div class="grid">
+<div><label for="tension">張力 tension：<b id="tensionVal">30</b></label><input id="tension" type="range" min="0" max="100" value="30">
+<label for="affinity">好感 affinity：<b id="affinityVal">50</b></label><input id="affinity" type="range" min="0" max="100" value="50"></div>
+<div><label for="topic">玩家話題</label><select id="topic">
+<option value="none">（無特定話題）</option><option value="secret">秘密</option><option value="money">金錢</option>
+<option value="love">感情</option><option value="past">過去</option><option value="future">未來計畫</option></select>
+<label for="totalTurns">整場節拍數（張力弧長度）</label><input id="totalTurns" type="number" value="16" min="6" max="40"></div>
+<div><label>目前狀態</label><p id="stateInfo" class="note"></p>
+<button id="resetBtn" class="alt">↺ 重置場景</button></div>
+</div></section>
+
+<section class="card"><h2>② 推進對話</h2>
+<button id="nextBtn">▶ 下一個節拍（顯著性最高）</button>
+<button id="autoBtn" class="alt">⏩ 自動演完剩餘節拍</button>
+<p class="note">玩家插話（搶佔排程，立即回應）：</p>
+<button class="warn" data-interrupt="accuse">😠 指控對方說謊</button>
+<button class="warn" data-interrupt="comfort">🫂 安慰對方</button>
+<button class="warn" data-interrupt="topic">🔀 強行換話題</button>
+<button class="warn" data-interrupt="leave">🚪 威脅離開</button>
+<div class="log" id="log" aria-live="polite"></div></section>
+
+<section class="card"><h2>③ 張力弧排程</h2>
+<canvas id="arc" width="960" height="190" aria-label="張力弧圖"></canvas>
+<p class="note">灰線＝目標張力弧（鋪陳→升溫→高潮→收束）；粉線＝實際張力。顯著性中的「弧需求」獎勵能把張力推向目標的節拍，藉此排程戲劇節奏。</p></section>
+
+<section class="card"><h2>④ 節拍庫與即時顯著性</h2>
+<div class="scroll"><table><thead><tr><th>節拍</th><th>前置條件</th><th>效果</th><th>顯著性（分解）</th></tr></thead><tbody id="beats"></tbody></table></div>
+<p class="note">顯著性 = 基礎權重 + 話題相關（+6）+ 弧需求（依節拍張力效果與目標差距）+ 新鮮度（近期演過受罰，冷卻中直接不合格）+ 前置急迫性。僅前置條件成立且不在冷卻的節拍可被選中。</p></section>
+</div>
+<footer>免責聲明：本網站為非營利教育用途之教學模型／示意工具，人物與台詞皆為虛構範例，不構成任何專業建議；顯著性權重為示意參數。</footer>
+<script>
+"use strict";
+function mulberry32(seed){let a=(seed>>>0)||1;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function clamp(v,lo,hi){return Math.max(lo,Math.min(hi,v));}
+// pre: {minTension,maxTension,minAffinity,maxAffinity,flags:[必須已成立],notFlags:[必須未成立]}
+// fx: {tension,affinity,setFlags:[]}
+function B(id,title,speaker,line,topics,base,pre,fx,cooldown){
+ return{id:id,title:title,speaker:speaker,line:line,topics:topics,base:base,pre:pre||{},fx:fx||{},cooldown:cooldown==null?4:cooldown};
+}
+const BEATS=[
+ B("greet","寒暄開場","艾琳","你來了。今晚……我們得把話說清楚。",["future"],5,{notFlags:["greeted"]},{tension:4,affinity:2,setFlags:["greeted"]},99),
+ B("smalltalk","閒聊近況","馬可","工作還是老樣子？咖啡要加糖嗎？",[],3,{flags:["greeted"]},{tension:-3,affinity:3},3),
+ B("hint_secret","暗示秘密","艾琳","有些事，我一直沒告訴你。",["secret","past"],6,{flags:["greeted"],minTension:15,notFlags:["secret_hinted"]},{tension:10,setFlags:["secret_hinted"]},99),
+ B("reveal_secret","揭露秘密","艾琳","那筆錢……是我先動用的。我怕你知道後會走。",["secret","money"],9,{flags:["secret_hinted"],minTension:35,notFlags:["secret_out"]},{tension:22,affinity:-8,setFlags:["secret_out"]},99),
+ B("money_fight","金錢爭執","馬可","所以房租一直是我在扛？你早該說的！",["money"],7,{flags:["secret_out"],notFlags:["resolved"]},{tension:16,affinity:-10},5),
+ B("old_photo","翻出舊照片","馬可","你看，那年夏天我們還笑得出來。",["past","love"],4,{flags:["greeted"]},{tension:-6,affinity:8},5),
+ B("confess_love","表白心意","艾琳","我留下不是因為習慣，是因為還是你。",["love"],7,{minAffinity:55,minTension:20,notFlags:["confessed"]},{tension:8,affinity:12,setFlags:["confessed"]},99),
+ B("future_plan","談未來計畫","馬可","如果我們把帳算清，明年搬去台南，好嗎？",["future","money"],5,{flags:["secret_out"]},{tension:-8,affinity:7},4),
+ B("silence","沉默對峙","（舞台指示）","兩人沉默，時鐘聲格外清楚。",[],4,{minTension:55,notFlags:["resolved"]},{tension:6},3),
+ B("breakdown","情緒崩潰","艾琳","我不是不想說，我是怕一說就全完了……",["secret","love"],8,{flags:["secret_out"],minTension:65,notFlags:["broke_down"]},{tension:14,affinity:4,setFlags:["broke_down"]},99),
+ B("apology","道歉","艾琳","對不起。這句話我欠你很久了。",["past","love"],7,{flags:["broke_down"],notFlags:["apologized"]},{tension:-18,affinity:14,setFlags:["apologized"]},99),
+ B("forgive","選擇原諒","馬可","我們重新開始，但這次什麼都攤開說。",["love","future"],8,{flags:["apologized"],minAffinity:45,notFlags:["resolved"]},{tension:-22,affinity:16,setFlags:["resolved"]},99),
+ B("storm_out","摔門而去","馬可","我需要冷靜。今晚就到這裡。",[],6,{minTension:85,maxAffinity:35,notFlags:["resolved"]},{tension:10,affinity:-15,setFlags:["resolved"]},99),
+ B("joke","苦中作樂","馬可","至少……我們的故事夠拍一季影集了。",["past"],3,{maxTension:60},{tension:-5,affinity:5},4),
+ B("question_past","追問過去","馬可","那一年，你到底去了哪裡？",["past","secret"],6,{flags:["greeted"],minTension:25,notFlags:["resolved"]},{tension:9,affinity:-3},5),
+ B("tidy","整理桌面","（舞台指示）","艾琳把散落的帳單疊整齊，手微微發抖。",[],2,{flags:["greeted"]},{tension:-2},2),
+ B("window","望向窗外","馬可","雨還沒停。就像我們，卡在半路。",["past"],2,{flags:["greeted"]},{tension:2,affinity:1},2),
+ B("tea","倒茶緩和","艾琳","先喝口茶吧，話慢慢說。",[],2,{flags:["greeted"],maxTension:80},{tension:-4,affinity:2},2),
+ B("toast","舉杯收束","艾琳","敬誠實。哪怕它來得晚了一點。",["future","love"],6,{flags:["resolved"],notFlags:["toasted"]},{tension:-10,affinity:8,setFlags:["toasted"]},99)
+];
+// 插話回應節拍（搶佔一般排程）
+const INTERRUPTS={
+ accuse:{label:"指控說謊",beat:B("resp_accuse","被指控的回應","艾琳","你先聽我說完，再判我有罪，好嗎？",["secret"],10,{},{tension:15,affinity:-8,setFlags:["accused"]},2)},
+ comfort:{label:"安慰對方",beat:B("resp_comfort","被安慰的回應","艾琳","……謝謝你沒有馬上轉身走。",["love"],10,{},{tension:-12,affinity:10,setFlags:["comforted"]},2)},
+ topic:{label:"強行換話題",beat:B("resp_topic","被換話題的回應","馬可","好，先不談那個。但我們遲早要回來談。",[],10,{},{tension:-6,affinity:-2,setFlags:["deflected"]},2)},
+ leave:{label:"威脅離開",beat:B("resp_leave","被威脅離開的回應","艾琳","等等！你一走，這件事就真的沒救了。",["future"],10,{},{tension:18,affinity:-6,setFlags:["leave_threat"]},2)}
+};
+function createState(opts){
+ opts=opts||{};
+ return{tension:clamp(opts.tension==null?30:opts.tension,0,100),
+  affinity:clamp(opts.affinity==null?50:opts.affinity,0,100),
+  flags:new Set(opts.flags||[]),turn:0,totalTurns:opts.totalTurns||16,
+  history:[],lastPlayed:{},tensionHistory:[clamp(opts.tension==null?30:opts.tension,0,100)]};
+}
+// 目標張力弧：鋪陳(25) -> 升溫 -> 高潮(90, 約75%處) -> 收束(35)
+function targetTension(turn,total){
+ total=Math.max(2,total||16);const x=clamp(turn/(total-1),0,1);
+ if(x<0.25)return 25+(45-25)*(x/0.25);
+ if(x<0.75)return 45+(90-45)*((x-0.25)/0.5);
+ return 90+(35-90)*((x-0.75)/0.25);
+}
+function preconditionsMet(beat,state){
+ const p=beat.pre||{};
+ if(p.minTension!=null&&state.tension<p.minTension)return false;
+ if(p.maxTension!=null&&state.tension>p.maxTension)return false;
+ if(p.minAffinity!=null&&state.affinity<p.minAffinity)return false;
+ if(p.maxAffinity!=null&&state.affinity>p.maxAffinity)return false;
+ if((p.flags||[]).some(f=>!state.flags.has(f)))return false;
+ if((p.notFlags||[]).some(f=>state.flags.has(f)))return false;
+ return true;
+}
+function inCooldown(beat,state){
+ const last=state.lastPlayed[beat.id];
+ return last!=null&&(state.turn-last)<=beat.cooldown;
+}
+function eligibleBeats(state,beats){
+ return (beats||BEATS).filter(b=>preconditionsMet(b,state)&&!inCooldown(b,state));
+}
+function scoreBeat(beat,state,ctx){
+ ctx=ctx||{};const topic=ctx.topic||"none";
+ const base=beat.base;
+ const topicScore=(topic!=="none"&&beat.topics.includes(topic))?6:0;
+ // 弧需求：節拍張力效果把張力推向目標多少（改善量，縮放）
+ const target=targetTension(state.turn,state.totalTurns);
+ const before=Math.abs(state.tension-target);
+ const after=Math.abs(clamp(state.tension+(beat.fx.tension||0),0,100)-target);
+ const arcScore=(before-after)*0.35;
+ // 新鮮度：從未演過 +2；演過越久懲罰越小
+ let novelty;
+ const last=state.lastPlayed[beat.id];
+ if(last==null)novelty=2;
+ else novelty=-Math.max(0,6-(state.turn-last))*1.2;
+ // 急迫性：一次性劇情節拍（冷卻99）略優先，推進主線
+ const urgency=beat.cooldown>=99?2.5:0;
+ const total=base+topicScore+arcScore+novelty+urgency;
+ return{total:total,base:base,topic:topicScore,arc:arcScore,novelty:novelty,urgency:urgency,target:target};
+}
+function selectNextBeat(state,ctx,beats){
+ const elig=eligibleBeats(state,beats);
+ if(!elig.length)return null;
+ let best=null,bestScore=null;
+ for(const b of elig){
+  const s=scoreBeat(b,state,ctx);
+  if(!best||s.total>bestScore.total){best=b;bestScore=s;}
+ }
+ return{beat:best,score:bestScore,eligibleCount:elig.length};
+}
+function applyBeat(state,beat){
+ state.tension=clamp(state.tension+(beat.fx.tension||0),0,100);
+ state.affinity=clamp(state.affinity+(beat.fx.affinity||0),0,100);
+ (beat.fx.setFlags||[]).forEach(f=>state.flags.add(f));
+ state.lastPlayed[beat.id]=state.turn;
+ state.history.push(beat.id);
+ state.turn++;
+ state.tensionHistory.push(state.tension);
+ return state;
+}
+// 玩家插話：回應節拍搶佔排程，立即套用（不經顯著性競爭）
+function handleInterruption(state,type){
+ const spec=INTERRUPTS[type];
+ if(!spec)return null;
+ const before={tension:state.tension,affinity:state.affinity};
+ applyBeat(state,spec.beat);
+ return{type:type,label:spec.label,beat:spec.beat,preempted:true,
+  tensionDelta:state.tension-before.tension,affinityDelta:state.affinity-before.affinity};
+}
+// 整場模擬：interruptions = {turnIndex: type}
+function simulate(opts){
+ opts=opts||{};
+ const state=createState(opts);
+ const turns=opts.turns||state.totalTurns;
+ const interruptions=opts.interruptions||{};
+ const topic=opts.topic||"none";
+ const log=[];
+ for(let i=0;i<turns;i++){
+  if(interruptions[i]){
+   const r=handleInterruption(state,interruptions[i]);
+   log.push({turn:i,beatId:r.beat.id,interruption:interruptions[i],tension:state.tension,affinity:state.affinity});
+   continue;
+  }
+  const sel=selectNextBeat(state,{topic:topic});
+  if(!sel){log.push({turn:i,beatId:null,tension:state.tension,affinity:state.affinity});break;}
+  applyBeat(state,sel.beat);
+  log.push({turn:i,beatId:sel.beat.id,salience:sel.score.total,tension:state.tension,affinity:state.affinity});
+ }
+ return{state:state,log:log};
+}
+window.__app={mulberry32:mulberry32,BEATS:BEATS,INTERRUPTS:INTERRUPTS,createState:createState,
+ targetTension:targetTension,preconditionsMet:preconditionsMet,inCooldown:inCooldown,
+ eligibleBeats:eligibleBeats,scoreBeat:scoreBeat,selectNextBeat:selectNextBeat,
+ applyBeat:applyBeat,handleInterruption:handleInterruption,simulate:simulate};
+
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+let state=createState({});
+function preText(b){
+ const p=b.pre,parts=[];
+ if(p.minTension!=null)parts.push("張力≥"+p.minTension);
+ if(p.maxTension!=null)parts.push("張力≤"+p.maxTension);
+ if(p.minAffinity!=null)parts.push("好感≥"+p.minAffinity);
+ if(p.maxAffinity!=null)parts.push("好感≤"+p.maxAffinity);
+ (p.flags||[]).forEach(f=>parts.push("已:"+f));
+ (p.notFlags||[]).forEach(f=>parts.push("未:"+f));
+ return parts.length?parts.join("、"):"無";
+}
+function fxText(b){
+ const f=b.fx,parts=[];
+ if(f.tension)parts.push("張力"+(f.tension>0?"+":"")+f.tension);
+ if(f.affinity)parts.push("好感"+(f.affinity>0?"+":"")+f.affinity);
+ (f.setFlags||[]).forEach(x=>parts.push("設:"+x));
+ return parts.join("、")||"無";
+}
+function render(){
+ $("tensionVal").textContent=Math.round(state.tension);
+ $("affinityVal").textContent=Math.round(state.affinity);
+ $("tension").value=state.tension;$("affinity").value=state.affinity;
+ $("stateInfo").innerHTML="第 "+state.turn+" / "+state.totalTurns+" 節拍；目標張力 "+Math.round(targetTension(state.turn,state.totalTurns))+
+  "<br>旗標："+(Array.from(state.flags).map(f=>'<span class="tag">'+f+"</span>").join("")||"（無）");
+ const topic=$("topic").value;
+ const rows=BEATS.map(b=>{
+  const elig=preconditionsMet(b,state)&&!inCooldown(b,state);
+  const s=scoreBeat(b,state,{topic:topic});
+  const pct=clamp((s.total+8)/30*100,0,100);
+  return "<tr"+(elig?"":' style="opacity:.45"')+"><td><b>"+b.title+"</b><br><span class='note'>"+b.speaker+"："+b.line+"</span></td>"+
+   "<td>"+preText(b)+(inCooldown(b,state)?"<br>（冷卻中）":"")+"</td><td>"+fxText(b)+"</td>"+
+   "<td>"+(elig?"<b>"+s.total.toFixed(1)+"</b>":"不合格")+"<div class='bar'><i style='width:"+pct+"%'></i></div>"+
+   "<span class='note'>基礎"+s.base+" 話題+"+s.topic+" 弧"+s.arc.toFixed(1)+" 新鮮"+s.novelty.toFixed(1)+" 急迫+"+s.urgency+"</span></td></tr>";
+ }).join("");
+ $("beats").innerHTML=rows;
+ drawArc();
+}
+function drawArc(){
+ try{
+  const cv=$("arc");if(!cv||!cv.getContext)return;const ctx=cv.getContext("2d");if(!ctx)return;
+  const W=cv.width,H=cv.height,pad=34;
+  ctx.clearRect(0,0,W,H);ctx.fillStyle="#0e1822";ctx.fillRect(0,0,W,H);
+  const X=t=>pad+(W-2*pad)*(state.totalTurns<=1?0:t/(state.totalTurns-1));
+  const Y=v=>H-pad-(H-2*pad)*(v/100);
+  ctx.strokeStyle="#2c4258";ctx.fillStyle="#8fb8d8";ctx.font="12px sans-serif";
+  [0,50,100].forEach(v=>{ctx.beginPath();ctx.moveTo(pad,Y(v));ctx.lineTo(W-pad,Y(v));ctx.stroke();ctx.fillText(String(v),8,Y(v)+4);});
+  ctx.strokeStyle="#93a9ba";ctx.lineWidth=2;ctx.beginPath();
+  for(let t=0;t<state.totalTurns;t++){const x=X(t),y=Y(targetTension(t,state.totalTurns));t?ctx.lineTo(x,y):ctx.moveTo(x,y);}
+  ctx.stroke();
+  ctx.strokeStyle="#ff7a93";ctx.lineWidth=3;ctx.beginPath();
+  state.tensionHistory.forEach((v,i)=>{const x=X(Math.min(i,state.totalTurns-1)),y=Y(v);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
+  ctx.stroke();ctx.lineWidth=1;
+  ctx.fillStyle="#ff7a93";ctx.fillText("實際張力",pad+6,20);
+  ctx.fillStyle="#93a9ba";ctx.fillText("目標弧",pad+76,20);
+ }catch(e){/* headless 安全 */}
+}
+function logLine(html){const el=document.createElement("p");el.innerHTML=html;$("log").appendChild(el);$("log").scrollTop=$("log").scrollHeight;}
+function playNext(){
+ if(state.turn>=state.totalTurns){logLine('<span class="sys">— 場景結束（已達節拍上限）—</span>');return false;}
+ const sel=selectNextBeat(state,{topic:$("topic").value});
+ if(!sel){logLine('<span class="sys">— 無合格節拍（前置條件／冷卻），場景停滯 —</span>');return false;}
+ const b=sel.beat;
+ logLine('<span class="sys">#'+(state.turn+1)+" 節拍「"+b.title+"」顯著性 "+sel.score.total.toFixed(1)+"（合格 "+sel.eligibleCount+" 個）</span><br><span class='who'>"+b.speaker+"：</span>"+b.line);
+ applyBeat(state,b);render();return true;
+}
+document.addEventListener("DOMContentLoaded",function(){
+ render();
+ logLine('<span class="sys">場景開始：艾琳與馬可的攤牌之夜。按「下一個節拍」推進，或隨時插話。</span>');
+ $("nextBtn").addEventListener("click",playNext);
+ $("autoBtn").addEventListener("click",function(){let guard=0;while(state.turn<state.totalTurns&&guard++<60){if(!playNext())break;}});
+ document.querySelectorAll("[data-interrupt]").forEach(btn=>{
+  btn.addEventListener("click",function(){
+   if(state.turn>=state.totalTurns){logLine('<span class="sys">— 場景已結束，無法插話 —</span>');return;}
+   const r=handleInterruption(state,btn.getAttribute("data-interrupt"));
+   logLine('<span class="sys">⚡ 玩家插話「'+r.label+'」搶佔排程（張力 '+(r.tensionDelta>=0?"+":"")+r.tensionDelta+"，好感 "+(r.affinityDelta>=0?"+":"")+r.affinityDelta+'）</span><br><span class="who">'+r.beat.speaker+"：</span>"+r.beat.line);
+   render();
+  });
+ });
+ $("resetBtn").addEventListener("click",function(){
+  state=createState({tension:+$("tension").value,affinity:+$("affinity").value,totalTurns:clamp(+$("totalTurns").value||16,6,40)});
+  $("log").innerHTML="";logLine('<span class="sys">場景已重置。</span>');render();
+ });
+ $("tension").addEventListener("input",e=>{state.tension=+e.target.value;render();});
+ $("affinity").addEventListener("input",e=>{state.affinity=+e.target.value;render();});
+ $("topic").addEventListener("change",render);
+ $("totalTurns").addEventListener("change",e=>{state.totalTurns=clamp(+e.target.value||16,6,40);render();});
+});
+</script></body></html>
